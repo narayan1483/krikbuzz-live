@@ -1,0 +1,9 @@
+.git
+.env
+.venv
+data
+**/node_modules
+**/__pycache__
+frontend/dist
+docs/preview
+*.zip
