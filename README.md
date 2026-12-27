@@ -1,133 +1,127 @@
 # Krikbuzz Live
 
-An original, mobile-first live cricket match centre built for the India AI Open Round 2 full-stack challenge. React + Vite frontend, FastAPI REST and WebSocket backend, persistent SQLite (WAL), JWT authentication, simulated cricket, and grounded AI integration.
+**Krikbuzz Live** is an always-live, mobile-first cricket match centre built with **React 19 + Vite**, **FastAPI**, **native WebSockets**, **SQLite (WAL)**, **JWT authentication**, and **fact-grounded AI enrichment**. Built for the India AI Open Round 2 full-stack assessment, it delivers deterministic ball-by-ball cricket simulation with strictly ordered cursor replay, next-over fan predictions, moderated live chat, and hallucination-resistant match Q&A.
 
-**This is an always-live simulated exhibition, not a real-world cricket feed or an official sports service.** Two fictional teams play automatically; the match ID is always `demo` and new cycles keep the global ball sequence increasing.
+> **Disclaimer:** This is a simulated cricket exhibition (`matchId = "demo"`) between two fictional teams (**Bangalore Bolts** and **Mumbai Waves**). It does not redistribute real-world sports feeds.
 
-| Desktop (`1440px`) | Mobile (`390px`) |
+| Desktop Match Centre (`1440px`) | Mobile Match Centre (`390px`) |
 |---|---|
 | ![Desktop dashboard](docs/preview/desktop.png) | ![Mobile dashboard](docs/preview/mobile.png) |
 
-## 1. Setup & Run Locally (Without Docker)
+---
+
+## Key Engineering Highlights
+
+- **Strict Ordered Delivery & Zero Uncommitted Reads:** Every ball is assigned a monotonically increasing global `seq` across match cycles. Ball persistence, scoreboard mutation, prediction scoring, and innings transitions execute inside a single SQLite transaction before publishing to connected WebSockets.
+- **Race-Free Reconnection & Backpressure:** WebSocket clients subscribe under the write lock with an atomic high-water mark (`barrier`), stream missed balls in bounded 256-row pages, and then drain live events from bounded per-client queues (`maxsize=512`). Slow clients close cleanly (`1013`) and resume from their last applied `seq`.
+- **Quota-Aware AI Batching & Priority Scheduling:** Ball simulation runs at a fixed `2.5s` interval (`24` balls/min) without waiting on LLM calls. Asynchronous commentary enrichment batches deliveries (`AI_BATCH_SIZE=6`, `AI_BATCH_WINDOW=15.0s`), reducing background LLM volume to `4` RPM while a shared sliding-window rate limiter (`SharedRateLimiter`) reserves RPM/RPD budget for **Chat Moderation (Priority 0)** and **Grounded Q&A (Priority 1)** ahead of **Background Enrichment (Priority 2)**.
+- **Hallucination-Resistant Grounded AI:** The LLM never generates free-form statistics. Commentary selects only an index (`0`, `1`, or `2`) from server-built factual variants; Q&A classifies questions into verified fact keys or `UNKNOWN`; innings summaries rank three computed factual highlights.
+- **Offline-Resilient PWA Frontend:** Caches the scorecard and recent deliveries in `localStorage` (`krikbuzz-offline-v1`), caches static assets via a content-hashed Service Worker (`sw.js`), detects browser `online`/`offline` transitions immediately, and supports keyboard navigation and responsive desktop/mobile layouts.
+
+---
+
+## Documentation Index
+
+| Document | Coverage |
+|---|---|
+| [Architecture & Walkthrough](docs/ARCHITECTURE.md) | End-to-end data flow, ordered WebSocket replay, prediction state machine, AI grounding, and 100k-fan scaling plan |
+| [Backend Engineering Guide](docs/BACKEND.md) | Module breakdown (`main`, `auth`, `cricket`, `db`, `service`, `ai`, `config`), SQLite schema, security, and error contracts |
+| [Frontend Engineering Guide](docs/FRONTEND.md) | React component tree, `useMatch` live/offline hook, state deduplication, responsive breakpoints, accessibility, and PWA |
+| [Docker & Deployment Guide](docs/DEPLOYMENT.md) | Multi-stage `Dockerfile`, `compose.yaml`, persistent `/app/data` storage, WSS reverse-proxy config, and cloud checklist |
+| [Test & Benchmark Evidence](docs/TEST_RESULTS.md) | Automated unit/contract suites, Playwright desktop/mobile E2E checks, Gemini integration observations, and 50-client WS results |
+| [Submission Checklist](docs/SUBMISSION_CHECKLIST.md) | Current completion status for code, tests, Git hygiene, and live hosting |
+
+---
+
+## Quick Start (Local Without Docker)
 
 ### Prerequisites
-- Python 3.11+ (verified on Python 3.12.4)
-- Node.js 20+ and npm (verified on Node v24.14.1, npm 11.11.0)
+- **Python 3.11+** (verified on `3.12.4`)
+- **Node.js 20+** and **npm** (verified on `v24.14.1` / `11.11.0`)
 
-### Quick start (Windows)
-1. Copy `.env.example` to `.env`. For basic local demo (`Verified demo` mode), no API key is needed.
-2. Double-click `run-local.bat` or run it in a terminal. It creates `.venv`, installs backend dependencies, builds the frontend if needed, and starts FastAPI.
-3. Open **http://127.0.0.1:8000** (or **http://localhost:8000**). API docs: **http://127.0.0.1:8000/docs**.
+### Option A: One-Command Windows Startup
+1. Copy `.env.example` to `.env`:
+   ```powershell
+   copy .env.example .env
+   ```
+2. Run [run-local.bat](run-local.bat) (or `bash run-local.sh` on macOS/Linux). It creates `.venv`, installs [backend/requirements.txt](backend/requirements.txt), builds [frontend](frontend) if `frontend/dist/index.html` is missing, initializes SQLite, and starts FastAPI on port `8000`.
+3. Open **http://127.0.0.1:8000** (API docs at **http://127.0.0.1:8000/docs**).
 
-### Enable live AI and admin
-Open your local `.env` file and configure your own values (never commit `.env` or secrets):
+### Option B: Development Mode (Hot Reload)
 
-```dotenv
-AI_API_KEY=YOUR_OWN_PROVIDER_KEY
-AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai
-AI_MODEL=gemini-3.5-flash-lite
-AI_TIMEOUT=8
-AI_RPM_LIMIT=12
-AI_RESERVED_RPM=5
-AI_RPD_LIMIT=450
-AI_RESERVED_RPD=150
-AI_BATCH_SIZE=6
-AI_BATCH_WINDOW=15.0
-ADMIN_EMAIL=your-admin-email@example.com
-ADMIN_PASSWORD=choose-your-own-long-password
-```
-
-- `AI_API_KEY` uses any OpenAI-compatible chat completions endpoint (Gemini's OpenAI-compatible endpoint is the default). Without it, the UI operates transparently in **Verified demo** mode with deterministic grounded answers and local lexical chat filtering.
-- `AI_BATCH_SIZE` and `AI_BATCH_WINDOW` batch asynchronous ball commentary enrichment into a single LLM call (default `6` balls / `15.0`s = `4` RPM at `BALL_INTERVAL=2.5`), while `SharedRateLimiter` reserves `AI_RESERVED_RPM` and `AI_RESERVED_RPD` capacity so chat moderation (priority `0`) and grounded Q&A (priority `1`) take precedence over background commentary/summaries (priority `2`).
-- `ADMIN_EMAIL` and `ADMIN_PASSWORD` (minimum 12 characters) seed/sync the single admin account on startup. Regular fan accounts can be created directly in the UI. Restart the backend after changing `.env`.
-
-### Development mode (hot reload)
-
-Terminal 1 (backend, from project root):
-
+**Terminal 1 — Backend (`http://127.0.0.1:8000`):**
 ```powershell
 py -3 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
 ```
 
-Terminal 2 (frontend):
-
+**Terminal 2 — Frontend (`http://localhost:5173`, proxies `/api` and `/ws`):**
 ```powershell
 cd frontend
 npm ci
 npm run dev
 ```
 
-Open **http://localhost:5173**. Vite proxies `/api` and `/ws` traffic to `http://127.0.0.1:8000`. On macOS/Linux, run `bash run-local.sh` for the built UI. To rebuild the production bundle: `cd frontend && npm run build`.
-
-## 2. Features & Architecture
-
-| Requirement | Implementation |
-|---|---|
-| M1 | Signup/login, salted scrypt passwords, HS256 JWT, server-enforced `fan`/`admin` roles, admin password sync on restart |
-| M2 | Persistent global `seq`, 2.5-second simulator, two innings, legal-ball overs, runs, extras, wickets, run rate |
-| M3 | Native WebSocket fan-out, AnyIO structured task groups, bounded per-client queues (512), atomic cursor replay + REST replay, offline network detection |
-| M4 | Next-over buckets `0-5` / `6-10` / `11+`, locked on first delivery (even wides/no-balls), DB uniqueness, `+10`/`+3` points, live leaderboard |
-| M5 | Fan chat, 5 attempts per 10 seconds, local lexical guard + priority-0 LLM moderation (`422` abuse, `429` rate limit, `503` fail-closed if provider unavailable) |
-| M6 | Non-blocking batched commentary enrichment (`AI_BATCH_SIZE=6`), priority-1 grounded Ask the Match Q&A and strict refusal for unsupported/injection queries |
-| M7 | Responsive sports UI (`1440px` desktop & `390px` mobile), loading/empty/error states, keyboard `Escape` modal close, `aria-expanded` / `aria-current` controls |
-| G2 | Three factual innings highlights, optionally AI-ranked |
-| Bonus | Offline PWA scorecard (`sw.js` + `manifest.webmanifest`), browser speech recognition input, in-app/browser wicket alerts while open |
-
-The optional Redis two-instance feature (G1), distributed PostgreSQL, and background Web Push are **not implemented**. See [Architecture and walkthrough](docs/ARCHITECTURE.md) for details on ordered replay, grounded AI, batched priority scheduling, and horizontal scaling paths.
-
-## 3. API Contract
-
-Base URL uses the deployed origin. Public read endpoints require no token; protected endpoints use `Authorization: Bearer <token>`. Signup always creates a `fan`.
-
-| Method | Endpoint | Input / output |
-|---|---|---|
-| GET | `/api/health` | `{"status":"ok"}` |
-| POST | `/api/auth/signup` | `email`, `password`, `name` → `token` + `user` (`201`) |
-| POST | `/api/auth/login` | `email`, `password` → `token` + `user` |
-| GET | `/api/matches` | `{"matches":[...]}` |
-| GET | `/api/matches/demo/balls?since=0` | `{"balls":[...]}` every ball after `seq` in ascending order |
-| WS | `/ws?matchId=demo&since=0` | Messages with `type="ball"` and strictly increasing `seq`; also `chat`, `leaderboard`, `commentary`, `innings_summary` |
-| POST | `/api/matches/demo/predictions` | `innings`, `over`, `bucket` (`"0-5" \| "6-10" \| "11+"`); fan Bearer token |
-| GET | `/api/matches/demo/leaderboard` | `{"leaderboard":[...]}` |
-| POST | `/api/matches/demo/chat` | `{"text":"..."}`; Bearer token; `422` abusive, `429` rate limit, `503` moderation unavailable |
-| POST | `/api/matches/demo/ask` | `{"question":"..."}` → `{"answer":"...", "source":"...", "asOfSeq":...}` |
-| POST | `/api/matches/demo/simulate` | Admin only; optional `{"result":"6"}` for deterministic test delivery |
-
-Additional routes: `GET /api/matches/demo`, `GET /api/matches/demo/balls?limit=50` (recent list, newest first), `GET /api/matches/demo/chat`, `GET /api/matches/demo/predictions` (own history), `GET /api/matches/demo/summaries`, `GET /api/auth/me`, and `GET /api/config`.
-
-Cricket overs are 1-based in the prediction API; `scoreboard.overs` uses cricket notation (e.g., `1.3` = 9 legal balls). The simulator models ordinary runs, dots, wickets, wides, and no-balls (1 extra) and does not implement every professional cricket law.
-
-## 4. Project Structure
-
-```text
-krikbuzz-live/
-  backend/
-    app/
-      main.py        # API routes, AnyIO WebSocket task group, lifespan
-      auth.py        # scrypt hashing, JWT auth, role checks, admin sync
-      cricket.py     # deterministic simulator and cricket scoring rules
-      db.py          # SQLite WAL schema, PRAGMA synchronous=NORMAL, transactions
-      service.py     # event hub, batched commentary worker, predictions, chat, replay
-      ai.py          # verified facts, batched commentary, SharedRateLimiter, priority scheduler
-      config.py      # environment configuration
-    tests/           # 16 unit, contract, and AI guardrail tests
-    requirements.txt
-  frontend/
-    src/             # React UI, useMatch WebSocket/offline hook, API client, CSS
-    public/          # PWA manifest and icon
-    scripts/         # service worker build script (pwa.mjs)
-  docs/              # architecture, test evidence, submission checklist, UI previews
-  scripts/load_test.py
-  Dockerfile
-  compose.yaml
-  run-local.bat
-  run-local.sh
-  .env.example
+To update the production bundle served directly by FastAPI:
+```powershell
+cd frontend
+npm run build
 ```
 
-## 5. Verification & Performance Results
+---
+
+## Environment Configuration (`.env`)
+
+Without `AI_API_KEY`, the app runs in **Verified demo** mode using deterministic factual templates and local lexical chat filtering. Never commit `.env` or secrets.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `JWT_SECRET` | Auto-generated in SQLite `settings` | HS256 signing secret (set 32+ random bytes in production) |
+| `ADMIN_EMAIL` | *(empty)* | Seeds/syncs an `admin` user on startup when paired with `ADMIN_PASSWORD` |
+| `ADMIN_PASSWORD` | *(empty)* | Admin password (minimum 12 characters; synced on restart if changed) |
+| `AI_API_KEY` | *(empty)* | OpenAI-compatible API key (`GEMINI_API_KEY` also accepted as fallback) |
+| `AI_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | OpenAI-compatible chat completions base URL |
+| `AI_MODEL` | `gemini-3.5-flash-lite` | Model ID (`gemini-2.5-flash-lite` is deprecated for new keys) |
+| `AI_TIMEOUT` | `8` | HTTP timeout in seconds for LLM calls |
+| `AI_RPM_LIMIT` / `AI_RESERVED_RPM` | `12` / `5` | Shared 60s RPM cap and slots reserved for moderation & Q&A |
+| `AI_RPD_LIMIT` / `AI_RESERVED_RPD` | `450` / `150` | Shared 24h RPD cap (`0` disables) and daily interactive reserve |
+| `AI_BATCH_SIZE` / `AI_BATCH_WINDOW` | `6` / `15.0` | Commentary batch size and max flush wait in seconds |
+| `MATCH_OVERS` | `5` | Overs per innings (`2`–`20`) |
+| `BALL_INTERVAL` | `2.5` | Simulator interval in seconds (`0.1`–`3.0`) |
+| `AUTO_SIMULATE` | `true` | Enables background ball simulator loop |
+| `DB_PATH` | `./data/krikbuzz.db` | SQLite database file path (`/app/data/krikbuzz.db` in Docker) |
+| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Allowed CORS origins |
+
+---
+
+## API & WebSocket Contract
+
+Public read endpoints require no token. Protected endpoints require `Authorization: Bearer <token>`. Signup always assigns `role: "fan"`.
+
+| Method | Endpoint | Behavior |
+|---|---|---|
+| `GET` | `/api/health` | Returns `{"status":"ok"}` |
+| `POST` | `/api/auth/signup` | Validates email/password/name, creates fan, returns `{token, user}` (`201`) |
+| `POST` | `/api/auth/login` | Verifies scrypt hash, returns `{token, user}` (`200` / `401`) |
+| `GET` | `/api/auth/me` | Returns authenticated user profile (`200` / `401`) |
+| `GET` | `/api/config` | Returns `{aiMode, autoSimulate, ballInterval}` |
+| `GET` | `/api/matches` | Returns `{"matches":[...]}` |
+| `GET` | `/api/matches/demo` | Returns current match snapshot and `predictionTarget` |
+| `GET` | `/api/matches/demo/balls?since=0` | Returns `{"balls":[...]}` after `since` in ascending `seq` order (`limit` returns newest first) |
+| `WS` | `/ws?matchId=demo&since=0` | Replays missed balls then streams `ball`, `commentary`, `chat`, `leaderboard`, `innings_summary` |
+| `POST` | `/api/matches/demo/predictions` | Fan JWT; `{innings, over, bucket}` (`0-5`, `6-10`, `11+`); `201` or `409` if locked/duplicate |
+| `GET` | `/api/matches/demo/predictions` | Fan JWT; returns authenticated user's prediction history |
+| `GET` | `/api/matches/demo/leaderboard` | Returns ranked cumulative leaderboard across demo cycles |
+| `GET` | `/api/matches/demo/chat` | Returns last 100 chat messages |
+| `POST` | `/api/matches/demo/chat` | JWT; 5 attempts/10s (`429`), abuse (`422`), unavailable moderation (`503`), valid (`201`) |
+| `POST` | `/api/matches/demo/ask` | `{question}` → `{answer, source, asOfSeq}` (`llm` or `verified`) |
+| `GET` | `/api/matches/demo/summaries` | Returns recent innings highlight summaries |
+| `POST` | `/api/matches/demo/simulate` | Admin JWT (`401`/`403` otherwise); optional `{result}` for deterministic ball |
+
+---
+
+## Testing & Benchmark Results
 
 Run all automated suites from project root:
 
@@ -140,42 +134,24 @@ npm test
 npm run build
 ```
 
-Run the 50-concurrent-client WebSocket benchmark against a running server:
+Run the 50-client WebSocket fan-out and reconnect benchmark against a running instance:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\load_test.py --url http://127.0.0.1:8000 --clients 50 --samples 4
 ```
 
-*(Windows note: when Uvicorn binds `127.0.0.1`, targeting `http://localhost:8000` can trigger IPv6 `::1` fallback delays on Windows; target `http://127.0.0.1:8000` locally or run against your public HTTPS origin.)*
+| Check | Result |
+|---|---|
+| Backend suite ([test_contract.py](backend/tests/test_contract.py)) | **16/16 passed** (auth, admin password sync, cricket rules, replay, WS, predictions, chat, AI batching & priority limiter) |
+| Frontend suite ([api.test.js](frontend/src/api.test.js)) & Vite build | **2/2 passed**; `frontend/dist` + `sw.js` built cleanly |
+| Playwright E2E (`1440px` desktop & `390px` mobile) | **Passed** across Vite (`5173`) & FastAPI (`8000`); 0 unexpected console/page/HTTP errors |
+| 50-client WebSocket load test (`http://127.0.0.1:8000`) | **Passed** — `200` deliveries, `mean_ms: 21.22`, `max_ms: 29.55`, `all_sequences_identical: true`, `Reconnect replay: PASS` |
 
-Observed final verification results (see [test evidence](docs/TEST_RESULTS.md)):
-- **Backend automated suite:** **16/16 passed** (`unittest discover -s tests -v`), including auth/roles, admin password rotation sync, cricket rules, replay, WebSocket delivery/reconnect, predictions, chat rate limit/moderation, batched commentary grounding, and priority-based RPM quota reservation.
-- **Frontend automated suite & build:** **2/2 passed** (`node --test src/*.test.js`), production bundle built cleanly (`npm run build`).
-- **50-client WebSocket benchmark (`http://127.0.0.1:8000`):** 200 deliveries (`50` clients × `4` balls), `mean_ms: 21.22`, `max_ms: 29.55`, `all_sequences_identical: true`, `under_one_second: true`, `Reconnect replay: PASS`.
-- **Playwright E2E (`1440px` desktop & `390px` mobile):** Verified Vite (`5173`) and FastAPI (`8000`) live streaming, zero horizontal overflow across all 5 desktop tabs and mobile viewport, mobile menu toggle, keyboard modal close, accessibility labels, fan signup & reload persistence, prediction locking/history, Ask the Match grounded Q&A/refusal, Admin login & `Simulate` action, and `LIVE` → `OFFLINE` → `LIVE` reconnect recovery with 0 unexpected console/page/HTTP errors.
+> **Windows `localhost` note:** When Uvicorn binds `127.0.0.1`, Windows resolves `localhost` to IPv6 `::1` first before falling back to `127.0.0.1`. Target `http://127.0.0.1:8000` locally or run against your public HTTPS URL.
 
-## 6. Docker & Public Deployment
+---
 
-### Local Docker Compose
-Copy `.env.example` to `.env`, set secrets (`JWT_SECRET`, `AI_API_KEY`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`), and run:
+## Docker & Known Limitations
 
-```bash
-docker compose up --build
-```
-
-[compose.yaml](compose.yaml) builds [Dockerfile](Dockerfile) (`node:22-alpine` frontend build + `python:3.12-slim` runtime), attaches a named persistent volume at `/app/data` (`DB_PATH=/app/data/krikbuzz.db`), configures a container `HEALTHCHECK` on `/api/health`, and runs Uvicorn with `--workers 1` (`uvicorn[standard]` with WebSocket support).
-
-### Public Deployment Checklist
-- Push project sources to GitHub (verify `.env`, `.venv/`, `data/`, `*.db*`, `frontend/node_modules/`, and `frontend/dist/` are ignored).
-- Create a Docker web service on a host supporting **WebSocket upgrades**, **HTTPS/WSS**, and **persistent disk storage** (e.g., Render, Railway, Fly.io, or a VPS).
-- Keep **1 container replica and `--workers 1`** (required by SQLite + the in-process WebSocket `Hub`).
-- Mount a persistent disk at `/app/data` and set `DB_PATH=/app/data/krikbuzz.db`.
-- Configure host environment variables: strong 32+ byte `JWT_SECRET`, `AI_API_KEY`, `AI_MODEL=gemini-3.5-flash-lite`, `AI_RPM_LIMIT`, `AI_RPD_LIMIT`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` (12+ chars).
-- Verify `/api/health`, `/api/config`, WebSocket `wss://` live updates, signup, predictions, chat, and `scripts/load_test.py --url https://<your-live-domain> --clients 50 --samples 4` against the live URL.
-
-## 7. Known Limitations
-
-- **Single-instance architecture:** SQLite WAL + in-process `Hub` cannot scale horizontally across multiple replicas or Uvicorn workers without migrating to PostgreSQL + Redis Streams/PubSub.
-- **Free-tier LLM quota bounds:** Gemini free-tier keys enforce per-minute (`15 RPM`) and per-day (`500 RPD`) limits per model. Batched commentary (`AI_BATCH_SIZE=6`) and `SharedRateLimiter` protect interactive moderation/Q&A budgets, but 24/7 continuous simulation can still exhaust a 500-RPD free-tier daily cap (pausing background enrichment and failing closed with `HTTP 503` on LLM chat moderation until quota resets or a higher-tier key is configured).
-- **Simulated rules & browser features:** Cricket simulation models core outcomes (runs, dots, wickets, wides, 1-run no-balls) rather than all MCC laws. Browser speech recognition depends on browser support/mic permissions, and wicket alerts operate only while the app tab is open.
-- **Local Docker verification:** Docker CLI is present on this machine, but the local Docker daemon was not running during final verification, and no public cloud deployment has been provisioned yet.
+- **Docker deployment:** See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Run `docker compose up --build` locally, or deploy [Dockerfile](Dockerfile) as **1 replica with `--workers 1`** and a persistent volume at `/app/data` (`DB_PATH=/app/data/krikbuzz.db`).
+- **Known limitations:** Single-instance SQLite WAL + in-process `Hub` (no multi-instance Redis/PostgreSQL horizontal scaling); free-tier Gemini daily RPD limits (`500/day` per model) pause background enrichment and fail closed (`503`) on LLM chat moderation if exhausted; cricket rules focus on core deliveries (runs, dots, wickets, wides, 1-run no-balls); voice input and in-app wicket notifications depend on browser permissions while open.

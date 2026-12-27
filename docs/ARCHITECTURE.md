@@ -54,4 +54,6 @@ A single worker's socket queue count, outbound bandwidth, memory, connection lim
 These multi-instance changes are a design plan, not features claimed implemented in the single-instance project.
 
 ## Security and deployment boundaries
-JWT uses HS256 and expiration, with user roles re-read from storage. Passwords use salted scrypt. Signup cannot elevate its role. Admin configuration is environment-only. A production host should enforce TLS, secure secrets, backups, login throttling, Q&A quotas, observability and a content moderation policy. Browser authentication is stored locally for the demo; for a hardened web product consider secure HttpOnly cookie sessions alongside the required Bearer-token API.
+JWT uses HS256 and expiration, with user roles re-read from storage. Passwords use salted scrypt. Signup cannot elevate its role. Admin configuration is environment-only (`seed_admin()` syncs rotated passwords on restart). A production host should enforce TLS, secure secrets, backups, login throttling, Q&A quotas, observability and a content moderation policy. Browser authentication is stored locally for the demo; for a hardened web product consider secure HttpOnly cookie sessions alongside the required Bearer-token API.
+
+See also: [Backend Engineering Guide](BACKEND.md) · [Frontend Engineering Guide](FRONTEND.md) · [Docker & Deployment Guide](DEPLOYMENT.md)
